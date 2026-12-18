@@ -54,11 +54,13 @@ builder.Services.AddSingleton<TargetPathService>();
 builder.Services.AddSingleton<FileCopyService>();
 builder.Services.AddSingleton<CopyStateStore>();
 builder.Services.AddSingleton<JobRuntimeStateStore>();
+builder.Services.AddSingleton(provider => new SyncEngine { CopyState = provider.GetRequiredService<CopyStateStore>() });
 builder.Services.AddHostedService<Worker>();
-builder.Services.AddHostedService<FolderWatchHostedService>();
-builder.Services.AddHostedService<CopyQueueHostedService>();
+builder.Services.AddHostedService<SyncHostedService>();
 builder.Services.AddHostedService<IpcServerHostedService>();
 
 var host = builder.Build();
 await host.Services.GetRequiredService<IndexDatabase>().InitializeAsync();
+await host.Services.GetRequiredService<SyncEngine>().ImportLegacyAsync(
+    host.Services.GetRequiredService<IndexDatabase>(), await host.Services.GetRequiredService<SettingsStore>().LoadAsync());
 await host.RunAsync();

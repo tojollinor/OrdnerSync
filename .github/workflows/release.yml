@@ -82,6 +82,10 @@ jobs:
       - name: Publish WPF app
         shell: pwsh
         run: |
+          dotnet run --project tests/OrdnerSync.Tests -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'Synchronization tests failed.' }
+          dotnet run --project tests/OrdnerSync.UiSmoke -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { throw 'UI smoke test failed.' }
           dotnet publish src/KassenSync.App/KassenSync.App.csproj `
             -c Release `
             -r win-x64 `
@@ -116,6 +120,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = 'artifacts/installer/OrdnerSync-Setup.exe'
+          Compress-Archive -LiteralPath $setup -DestinationPath "artifacts/installer/OrdnerSync-Update-$env:VERSION-win-x64.zip" -CompressionLevel NoCompression
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  OrdnerSync-Setup.exe" | Set-Content 'artifacts/installer/OrdnerSync-Setup.exe.sha256' -NoNewline
 
@@ -126,6 +131,7 @@ jobs:
           path: |
             artifacts/installer/OrdnerSync-Setup.exe
             artifacts/installer/OrdnerSync-Setup.exe.sha256
+            artifacts/installer/OrdnerSync-Update-*-win-x64.zip
 
       - name: Create or update GitHub Release
         shell: pwsh
@@ -133,12 +139,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = "v$env:VERSION"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --target "$env:GITHUB_SHA" --title "OrdnerSync $env:VERSION" --generate-notes
-          }
-          gh release upload $tag `
+          gh release create $tag --target "$env:GITHUB_SHA" --title "OrdnerSync $env:VERSION" --latest --notes-file "docs/UPDATE-$env:VERSION.md" `
             'artifacts/installer/OrdnerSync-Setup.exe' `
             'artifacts/installer/OrdnerSync-Setup.exe.sha256' `
-            --clobber
+            "artifacts/installer/OrdnerSync-Update-$env:VERSION-win-x64.zip"
+
 

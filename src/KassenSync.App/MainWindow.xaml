@@ -67,7 +67,7 @@
                         </Grid.ColumnDefinitions>
 
                         <Button Grid.Column="0" x:Name="RefreshButton" Content="Aktualisieren" Padding="14,7" Margin="0,0,8,0" Click="RefreshButton_Click"/>
-                        <Button Grid.Column="1" x:Name="RecopyButton" Content="Erneut verarbeiten" Padding="14,7" Margin="0,0,8,0" Click="RecopyButton_Click"/>
+                        <Button Grid.Column="1" x:Name="RecopyButton" Content="Erneut prüfen" Padding="14,7" Margin="0,0,8,0" Click="RecopyButton_Click"/>
                         <Button Grid.Column="2" x:Name="DeleteIndexedButton" Content="Markierte Einträge löschen" Padding="14,7" Click="DeleteIndexedButton_Click"/>
 
                         <StackPanel Grid.Column="4"
@@ -143,6 +143,72 @@
                 </Grid>
             </TabItem>
 
+            <TabItem x:Name="SyncPlanTab" Header="Abgleich und Konflikte">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <WrapPanel Margin="0,0,0,8">
+                        <Button Content="Vorschau aktualisieren" Padding="12,7" Margin="0,0,8,6" Click="ScanPreview_Click"/>
+                        <Button Content="Alle Inhalte vollständig prüfen" Padding="12,7" Margin="0,0,8,6" Click="VerifyHashes_Click"/>
+                        <ComboBox x:Name="PlanFilter" Width="190" SelectedIndex="0" Margin="0,0,8,6" SelectionChanged="PlanFilter_Changed">
+                            <ComboBoxItem Content="Alle Einträge"/><ComboBoxItem Content="Nur Konflikte"/><ComboBoxItem Content="Nur Freigaben"/><ComboBoxItem Content="Nur Fehler"/>
+                        </ComboBox>
+                        <TextBox x:Name="PlanSearch" Width="230" Margin="0,0,8,6" ToolTip="Nach Job oder Pfad filtern" TextChanged="PlanSearch_Changed"/>
+                    </WrapPanel>
+                    <TextBlock Grid.Row="1" x:Name="PlanStatusText" Text="Vorschau wird geladen …" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <TabControl Grid.Row="2">
+                        <TabItem Header="Vorschau">
+                            <DockPanel>
+                                <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                    <Button Content="Auswahl freigeben / erneut versuchen" Padding="10,7" Margin="0,0,8,4" Click="ApprovePlan_Click"/>
+                                    <Button Content="A behalten" Padding="10,7" Margin="0,0,8,4" Click="ChooseA_Click"/>
+                                    <Button Content="B behalten" Padding="10,7" Margin="0,0,8,4" Click="ChooseB_Click"/>
+                                    <Button Content="Beide behalten" Padding="10,7" Margin="0,0,8,4" Click="ChooseBoth_Click"/>
+                                    <Button Content="Überspringen" Padding="10,7" Margin="0,0,8,4" Click="SkipPlan_Click"/>
+                                </WrapPanel>
+                                <DataGrid x:Name="PlanGrid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended" CanUserAddRows="False">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Job" Binding="{Binding JobName}" Width="120"/>
+                                        <DataGridTextColumn Header="Pfad" Binding="{Binding RelativePath}" Width="1.4*" MinWidth="180"/>
+                                        <DataGridTextColumn Header="Aktion" Binding="{Binding ActionText}" Width="155"/>
+                                        <DataGridTextColumn Header="Quelle A" Binding="{Binding SideA}" Width="1.2*" MinWidth="190"/>
+                                        <DataGridTextColumn Header="Ziel B" Binding="{Binding SideB}" Width="1.2*" MinWidth="190"/>
+                                        <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="1.2*" MinWidth="150"/>
+                                        <DataGridTextColumn Header="Begründung / Backup" Binding="{Binding Reason}" Width="1.6*" MinWidth="260"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                        </TabItem>
+                        <TabItem Header="Sicherungen">
+                            <DockPanel>
+                                <WrapPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                                    <Button Content="Version ansehen …" Padding="12,7" Margin="0,0,8,0" Click="PreviewBackup_Click"/>
+                                    <Button Content="Ausgewählte Version wiederherstellen …" Padding="12,7" Click="RestoreBackup_Click"/>
+                                    <Button Content="Sicherungsordner öffnen" Padding="12,7" Margin="8,0,0,0" Click="OpenBackupFolder_Click"/>
+                                </WrapPanel>
+                                <DataGrid x:Name="BackupsGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" SelectionMode="Single">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Job" Binding="{Binding JobName}" Width="150"/>
+                                        <DataGridTextColumn Header="Pfad" Binding="{Binding RelativePath}" Width="*"/>
+                                        <DataGridTextColumn Header="Seite" Binding="{Binding Side}" Width="70"/>
+                                        <DataGridTextColumn Header="Gesichert (UTC)" Binding="{Binding CreatedUtc, StringFormat=dd.MM.yyyy HH:mm:ss}" Width="170"/>
+                                        <DataGridTextColumn Header="Version" Binding="{Binding Snapshot.Summary}" Width="2*"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                        </TabItem>
+                        <TabItem Header="Protokoll">
+                            <DataGrid x:Name="SyncEventsGrid" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Zeit (UTC)" Binding="{Binding Utc, StringFormat=dd.MM.yyyy HH:mm:ss}" Width="165"/>
+                                    <DataGridTextColumn Header="Job" Binding="{Binding Job}" Width="140"/>
+                                    <DataGridTextColumn Header="Pfad" Binding="{Binding Path}" Width="*"/>
+                                    <DataGridTextColumn Header="Entscheidung / Ergebnis" Binding="{Binding Message}" Width="2*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+                    </TabControl>
+                </Grid>
+            </TabItem>
             <TabItem Header="Jobs">
                 <Grid Margin="12">
                     <Grid.ColumnDefinitions>
@@ -250,6 +316,7 @@
                                 <TextBlock Text="Mit Komma trennen, z. B. .pdf, .xml, .csv. Leer = alle Dateitypen."
                                            Foreground="Gray" Margin="0,4,0,18"/>
 
+                                <Button Content="Kopierregeln, Konflikte und Sicherheit …" Padding="14,8" HorizontalAlignment="Left" Margin="0,0,0,12" Click="EditJobRules_Click"/>
                                 <Button Content="Jobs speichern"
                                         Padding="16,8"
                                         HorizontalAlignment="Left"

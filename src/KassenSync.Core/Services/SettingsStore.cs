@@ -41,9 +41,12 @@ public sealed class SettingsStore
         AppPaths.EnsureDirectories();
         SettingsMigration.Normalize(settings);
 
-        var temp = AppPaths.SettingsPath + ".tmp";
+        var temp = AppPaths.SettingsPath + ".tmp-" + Guid.NewGuid().ToString("N");
         await using (var stream = File.Create(temp))
+        {
             await JsonSerializer.SerializeAsync(stream, settings, JsonOptions, cancellationToken);
+            stream.Flush(true);
+        }
 
         File.Move(temp, AppPaths.SettingsPath, true);
     }

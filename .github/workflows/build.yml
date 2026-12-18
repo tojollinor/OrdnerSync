@@ -58,3 +58,9 @@ jobs:
 
       - name: Build
         run: dotnet build OrdnerSync.sln -c Release --no-restore
+
+      - name: Synchronization regression tests
+        run: dotnet run --project tests/OrdnerSync.Tests -c Release --no-build
+
+      - name: Render UI without a service connection
+        run: dotnet run --project tests/OrdnerSync.UiSmoke -c Release --no-build

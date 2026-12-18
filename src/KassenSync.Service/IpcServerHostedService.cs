@@ -13,6 +13,7 @@ public sealed class IpcServerHostedService(
     IndexDatabase database,
     SettingsStore settingsStore,
     JobRuntimeStateStore runtimeStateStore,
+    SyncEngine engine,
     ILogger<IpcServerHostedService> logger) : BackgroundService
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -26,9 +27,17 @@ public sealed class IpcServerHostedService(
         {
             try
             {
-                await using var pipe = CreatePipe();
-                await pipe.WaitForConnectionAsync(stoppingToken);
-                await HandleClientAsync(pipe, stoppingToken);
+                var pipe = CreatePipe();
+                try { await pipe.WaitForConnectionAsync(stoppingToken); }
+                catch { await pipe.DisposeAsync(); throw; }
+                _ = Task.Run(async () =>
+                {
+                    await using (pipe)
+                    {
+                        try { await HandleClientAsync(pipe, stoppingToken); }
+                        catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "IPC client disconnected."); }
+                    }
+                }, CancellationToken.None);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -99,7 +108,41 @@ public sealed class IpcServerHostedService(
             case IpcMessageTypes.GetStatus:
                 return IpcResponse.Ok(new ServiceStatus(true, DateTime.UtcNow));
             case IpcMessageTypes.GetFiles:
-                return IpcResponse.Ok(await database.GetAllAsync(cancellationToken));
+                return IpcResponse.Ok((await database.GetAllAsync(cancellationToken)).Concat(await engine.GetHistoryAsync(cancellationToken)).ToArray());
+            case IpcMessageTypes.GetOverview:
+                return IpcResponse.Ok(await engine.GetOverviewAsync(cancellationToken));
+            case IpcMessageTypes.ScanPreview:
+            case IpcMessageTypes.VerifyAll:
+            {
+                // The UI polls completion; long scans must not hold the pipe or freeze the UI.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await engine.ResetRetriesAsync(cancellationToken);
+                        await engine.RunAsync(await settingsStore.LoadAsync(cancellationToken), false,
+                            request.Type == IpcMessageTypes.VerifyAll, cancellationToken,
+                            async () => await settingsStore.LoadAsync(cancellationToken));
+                    }
+                    catch (Exception ex) { logger.LogError(ex, "Preview failed."); }
+                }, cancellationToken);
+                return IpcResponse.Ok(new { started = true });
+            }
+            case IpcMessageTypes.ApprovePlan:
+                await engine.ApproveAsync(request.Payload.Deserialize<PlanSelection>(JsonOptions)!.Tokens, cancellationToken);
+                return IpcResponse.Ok(new { approved = true });
+            case IpcMessageTypes.ResolveConflicts:
+                await engine.ResolveAsync(request.Payload.Deserialize<ResolveConflicts>(JsonOptions)!, await settingsStore.LoadAsync(cancellationToken), cancellationToken, async () => await settingsStore.LoadAsync(cancellationToken));
+                return IpcResponse.Ok(new { resolved = true });
+            case IpcMessageTypes.RestoreBackup:
+                await engine.RestoreAsync(request.Payload.Deserialize<RestoreBackup>(JsonOptions)!.Id, await settingsStore.LoadAsync(cancellationToken), cancellationToken, async () => await settingsStore.LoadAsync(cancellationToken));
+                return IpcResponse.Ok(new { restored = true });
+            case IpcMessageTypes.BindFolders:
+            {
+                var job = request.Payload.Deserialize<SyncJob>(JsonOptions)!;
+                await engine.BindFoldersAsync(job, cancellationToken);
+                return IpcResponse.Ok(job);
+            }
             case IpcMessageTypes.GetSettings:
                 return IpcResponse.Ok(await settingsStore.LoadAsync(cancellationToken));
             case IpcMessageTypes.GetJobRuntimeStates:
@@ -109,14 +152,15 @@ public sealed class IpcServerHostedService(
                 var settings = request.Payload.Deserialize<AppSettings>(JsonOptions)
                                ?? throw new InvalidOperationException("Einstellungen konnten nicht gelesen werden.");
                 AppSettingsValidator.Validate(settings);
-                await settingsStore.SaveAsync(settings, cancellationToken);
+                await engine.SaveSettingsAsync(settingsStore, settings, cancellationToken);
                 return IpcResponse.Ok(settings);
             }
             case IpcMessageTypes.RecopyFiles:
             {
                 var recopy = request.Payload.Deserialize<RecopyRequest>(JsonOptions)
                              ?? throw new InvalidOperationException("Dateiauswahl konnte nicht gelesen werden.");
-                await database.QueueForRecopyAsync(recopy.FileIds, cancellationToken);
+                await engine.ResetRetriesAsync(cancellationToken);
+                _ = Task.Run(async () => await engine.RunAsync(await settingsStore.LoadAsync(cancellationToken), false, ct: cancellationToken), cancellationToken);
                 return IpcResponse.Ok(new { queued = recopy.FileIds.Distinct().Count() });
             }
             case IpcMessageTypes.DeleteFiles:
@@ -124,38 +168,16 @@ public sealed class IpcServerHostedService(
                 var delete = request.Payload.Deserialize<DeleteFilesRequest>(JsonOptions)
                              ?? throw new InvalidOperationException("Dateiauswahl konnte nicht gelesen werden.");
                 var deleted = await database.DeleteByIdsAsync(delete.FileIds, cancellationToken);
+                await engine.DeleteHistoryAsync(delete.FileIds, cancellationToken);
                 return IpcResponse.Ok(new { deleted });
             }
             case IpcMessageTypes.DeleteJob:
             {
                 var delete = request.Payload.Deserialize<DeleteJobRequest>(JsonOptions)
                              ?? throw new InvalidOperationException("Job konnte nicht gelesen werden.");
-                var settings = await settingsStore.LoadAsync(cancellationToken);
-                var job = settings.Jobs.FirstOrDefault(x =>
-                    string.Equals(x.Id, delete.JobId, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new InvalidOperationException("Der Job existiert nicht mehr.");
-
-                if (settings.Jobs.Count <= 1)
-                    throw new InvalidOperationException("Mindestens ein Sync-Job muss vorhanden bleiben.");
-
-                var originalJobs = settings.Jobs.ToList();
-                settings.Jobs = settings.Jobs
-                    .Where(x => !string.Equals(x.Id, job.Id, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-
-                await settingsStore.SaveAsync(settings, cancellationToken);
-                try
-                {
-                    var deletedFiles = await database.DeleteJobDataAsync(job.Id, cancellationToken);
-                    runtimeStateStore.Remove(job.Id);
-                    return IpcResponse.Ok(new { deletedFiles });
-                }
-                catch
-                {
-                    settings.Jobs = originalJobs;
-                    await settingsStore.SaveAsync(settings, CancellationToken.None);
-                    throw;
-                }
+                var deletedFiles = await engine.DeleteJobAsync(settingsStore, database, delete.JobId, cancellationToken);
+                runtimeStateStore.Remove(delete.JobId);
+                return IpcResponse.Ok(new { deletedFiles });
             }
             case IpcMessageTypes.DeferJob:
             {

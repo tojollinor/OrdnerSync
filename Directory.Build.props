@@ -3,7 +3,7 @@
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <Version>0.3.13</Version>
+    <Version>0.4.0</Version>
     <Company>OrdnerSync</Company>
     <Product>OrdnerSync</Product>
   </PropertyGroup>

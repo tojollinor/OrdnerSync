@@ -1,6 +1,6 @@
 #define MyAppName "OrdnerSync"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.3.13"
+  #define MyAppVersion "0.4.0"
 #endif
 #define MyAppPublisher "OrdnerSync"
 #define MyAppExeName "OrdnerSync.App.exe"
@@ -33,6 +33,9 @@ VersionInfoProductName=OrdnerSync
 VersionInfoDescription=OrdnerSync Setup
 SetupLogging=yes
 ChangesAssociations=yes
+
+[Dirs]
+Name: "{app}\Update"
 
 [Files]
 Source: "..\artifacts\publish\app\*"; DestDir: "{app}\App"; Flags: ignoreversion recursesubdirs createallsubdirs

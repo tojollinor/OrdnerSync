@@ -42,10 +42,41 @@ public static class AppSettingsValidator
             job.SourceFolder = source;
             job.TargetFolder = target;
             job.AllowedExtensions = SettingsMigration.NormalizeExtensions(job.AllowedExtensions);
-            job.PropagateDeletes = false;
+            ValidateOptions(job);
         }
 
+        var active = settings.Jobs.Where(x => x.Enabled).ToArray();
+        for (int i = 0; i < active.Length; i++)
+            for (int j = i + 1; j < active.Length; j++)
+                foreach (var first in new[] { active[i].SourceFolder, active[i].TargetFolder })
+                    foreach (var second in new[] { active[j].SourceFolder, active[j].TargetFolder })
+                        if (IsNestedPath(first, second) || IsNestedPath(second, first))
+                            throw new InvalidOperationException($"Die aktiven Jobs '{active[i].Name}' und '{active[j].Name}' bearbeiten überlappende Ordner.");
+
         SettingsMigration.Normalize(settings);
+    }
+
+    private static void ValidateOptions(SyncJob job)
+    {
+        var o = job.Options!;
+        if (!Enum.IsDefined(job.Mode) || !Enum.IsDefined(job.TargetType) || !Enum.IsDefined(o.Replacement) ||
+            !Enum.IsDefined(o.Version) || !Enum.IsDefined(o.Conflict) || !Enum.IsDefined(o.ConflictCopy) ||
+            !Enum.IsDefined(o.FirstSync) || !Enum.IsDefined(o.Timestamps) || !Enum.IsDefined(o.Links))
+            throw new InvalidOperationException("Ungültige Sync-Regel.");
+        if (o.BackupVersions is < 1 or > 1000 || o.MassChangeCount < 1 || o.MassChangePercent is < 1 or > 100 ||
+            o.TimestampToleranceSeconds is < 0 or > 60 || o.FullHashCheckDays is < 0 or > 365 ||
+            o.RetryCount is < 0 or > 20 || o.SpeedLimitKiB < 0 || o.StartHour is < 0 or > 23 || o.EndHour is < 0 or > 24)
+            throw new InvalidOperationException("Ungültige Grenzwerte in den Jobregeln.");
+        o.FolderRules ??= new(); o.ExcludePatterns ??= string.Empty;
+        foreach (var rule in o.FolderRules)
+        {
+            rule.Folder = rule.Folder.Trim().Trim('/', '\\');
+            if (string.IsNullOrWhiteSpace(rule.Folder) || Path.IsPathRooted(rule.Folder) || rule.Folder.Split('/', '\\').Contains("..") ||
+                !Enum.IsDefined(rule.Mode) || !Enum.IsDefined(rule.Replacement))
+                throw new InvalidOperationException("Unterordnerregeln benötigen einen relativen Ordnerpfad und gültige Regeln.");
+        }
+        if (o.FolderRules.GroupBy(x => x.Folder.Replace('\\', '/'), StringComparer.OrdinalIgnoreCase).Any(x => x.Count() > 1))
+            throw new InvalidOperationException("Unterordnerregeln sind mehrfach vorhanden.");
     }
 
     private static bool IsNestedPath(string parent, string candidate)

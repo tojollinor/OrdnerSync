@@ -1,5 +1,21 @@
 # Releases
 
+## 0.4.0
+
+- fehlende Dateien ergänzen oder vorhandene ersetzen; neuere, ältere, A-, B- oder beide Versionen behalten
+- persistenter Hash-Zwischenspeicher und optional periodische/manuelle vollständige Inhaltsprüfung
+- gemeinsame Abgleichstände aus 0.3.x übernehmen; bisheriges Verhalten bestehender Jobs erhalten
+- Konfliktdialog mit Sammelentscheidung, stille Konfliktsicherung oder automatische Auswahl der neueren Version; bei Zeitgleichheit beide Versionen behalten
+- Vorschau mit Filtern, Mehrfachauswahl, versiongebundenen Freigaben und nachvollziehbaren Begründungen
+- geprüfte Backups mit Aufbewahrung je Datei/Seite; geschützte Wiederherstellung
+- getrennte Behandlung identischer Inhalte und unterschiedlicher Zeitstempel
+- Schutz vor Massenänderungen, falschen USB-/Ordnerzielen, überlappenden Jobs und unvollständigen Verzeichnisprüfungen
+- Umbenennungen und Verschiebungen über Inhaltshash erkennen
+- Unterordnerregeln, Ausschlussmuster, Dateilink-Regeln, Zeitfenster und Geschwindigkeitsgrenze
+- optionale Löschweitergabe mit Sicherung/Freigabe und Vorrang für gleichzeitige Bearbeitungen
+- persistentes Wiederanlaufjournal, serialisierte Schreibzugriffe, Quell-/Zielprüfungen während des Kopierens, Speicherplatzprüfung und begrenzte Wiederholungen
+- automatisierte Funktionstests und Oberflächenprüfung in Build und Release integriert
+
 ## 0.3.9
 
 - beschädigte Branding-Assets aus 0.3.8 ersetzt
@@ -118,3 +134,4 @@
 - Über-Seite
 - Dienststatus sowie Start/Stop/Neustart in den Einstellungen
 - Auto-Update auf `tojollinor/OrdnerSync`
+

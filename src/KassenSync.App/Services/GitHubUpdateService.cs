@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -55,10 +56,22 @@ public sealed class GitHubUpdateService
         var updateDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OrdnerSync", "Updates");
         Directory.CreateDirectory(updateDirectory);
         var setupPath = Path.Combine(updateDirectory, $"OrdnerSync-Setup-{update.Version}.exe");
-        var tempPath = setupPath + ".download";
-        if (File.Exists(tempPath)) File.Delete(tempPath);
+        var tempPath = setupPath + "." + Guid.NewGuid().ToString("N") + ".download";
+        var package = Path.Combine(AppContext.BaseDirectory, "..", "Update", $"OrdnerSync-Update-{update.Version}-win-x64.zip");
+        if (string.IsNullOrWhiteSpace(update.ChecksumDownloadUrl))
+            throw new InvalidOperationException("Die offizielle SHA-256-Prüfsumme fehlt.");
 
-        using (var response = await _httpClient.GetAsync(update.SetupDownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
+        if (File.Exists(package))
+        {
+            using var archive = ZipFile.OpenRead(package);
+            var entry = archive.Entries.Single();
+            if (entry.FullName != SetupAssetName || entry.Length > 1024L * 1024 * 1024)
+                throw new InvalidDataException("Ungültiges OrdnerSync-Updatepaket.");
+            await using var input = entry.Open();
+            await using var output = File.Open(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            await input.CopyToAsync(output, cancellationToken);
+        }
+        else using (var response = await _httpClient.GetAsync(update.SetupDownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
         {
             response.EnsureSuccessStatusCode();
             var total = response.Content.Headers.ContentLength;

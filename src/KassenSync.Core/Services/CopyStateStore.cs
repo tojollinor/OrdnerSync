@@ -82,6 +82,16 @@ public sealed class CopyStateStore
         }
     }
 
+    public void CompletePending(string operationId, string message)
+    {
+        lock (_gate)
+        {
+            if (_state.OperationId != operationId) return;
+            _state = _state with { IsActive = false, Completed = false, Success = false, Message = message, UpdatedAtUtc = DateTime.UtcNow };
+            Persist();
+        }
+    }
+
     private void Persist()
     {
         AppPaths.EnsureDirectories();

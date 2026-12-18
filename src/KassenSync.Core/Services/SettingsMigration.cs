@@ -94,10 +94,10 @@ public static class SettingsMigration
                 changed = true;
             }
 
-            // Löschweitergabe bleibt in 0.3.0 bewusst deaktiviert.
-            if (job.PropagateDeletes)
+            // Existing jobs retain their previous replacement behaviour. New jobs opt in explicitly.
+            if (job.Options is null)
             {
-                job.PropagateDeletes = false;
+                job.Options = SyncOptions.Legacy(job);
                 changed = true;
             }
         }

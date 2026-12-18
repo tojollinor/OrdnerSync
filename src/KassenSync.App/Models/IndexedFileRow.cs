@@ -40,6 +40,7 @@ public sealed class IndexedFileRow : INotifyPropertyChanged
         FileTransferStatus.Failed => "Fehler",
         FileTransferStatus.SourceMissing => "Quelle fehlt",
         FileTransferStatus.Conflict => "Konflikt",
+        FileTransferStatus.Retired => "Vorversion (Historie)",
         _ => Source.Status.ToString()
     };
 

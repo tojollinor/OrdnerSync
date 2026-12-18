@@ -158,19 +158,14 @@ public sealed class SyncJobRow : INotifyPropertyChanged
         _ => System.Windows.Media.Brushes.Firebrick
     };
 
-    public SyncJob ToModel() => new()
+    public SyncJob ToModel() => KassenSync.Core.Services.DurableJson.Clone(_job);
+
+    public void ApplyRules(SyncJob edited)
     {
-        Id = _job.Id,
-        Name = _job.Name,
-        Enabled = _job.Enabled,
-        SourceFolder = _job.SourceFolder,
-        TargetFolder = _job.TargetFolder,
-        TargetType = _job.TargetType,
-        IncludeSubdirectories = _job.IncludeSubdirectories,
-        Mode = _job.Mode,
-        AllowedExtensions = _job.AllowedExtensions.ToList(),
-        PropagateDeletes = false
-    };
+        _job.Options = edited.Options;
+        _job.PropagateDeletes = edited.PropagateDeletes;
+        OnPropertyChanged();
+    }
 
     public void UpdateRuntimeState(JobRuntimeState? state)
     {

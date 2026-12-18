@@ -317,6 +317,8 @@ public partial class MainWindow : Window
             UpdateJobStatusSummary();
             UpdateUsbPrompts(runtimeStates);
 
+            await RefreshSyncOverviewAsync();
+
             FooterStatusText.Text = $"{_allFiles.Count} Datei(en) indexiert";
         }
         catch (Exception ex)
@@ -813,7 +815,7 @@ public partial class MainWindow : Window
                 new RecopyRequest(selected));
 
             FooterStatusText.Text =
-                $"{selected.Length} Datei(en) zur erneuten Verarbeitung eingereiht.";
+                "Abgleichvorschau wird neu geprüft. Ersetzungs- und Konfliktregeln bleiben wirksam.";
 
             await RefreshAllAsync(silent: true);
         }
@@ -897,6 +899,7 @@ public partial class MainWindow : Window
             TargetType = SyncTargetType.Folder,
             Mode = SyncMode.OneWay,
             IncludeSubdirectories = true,
+            Options = new SyncOptions(),
             AllowedExtensions = new List<string>()
         });
 
@@ -1419,19 +1422,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private static SyncJob CloneJob(SyncJob job) => new()
-    {
-        Id = job.Id,
-        Name = job.Name,
-        Enabled = job.Enabled,
-        SourceFolder = job.SourceFolder,
-        TargetFolder = job.TargetFolder,
-        TargetType = job.TargetType,
-        IncludeSubdirectories = job.IncludeSubdirectories,
-        Mode = job.Mode,
-        AllowedExtensions = job.AllowedExtensions.ToList(),
-        PropagateDeletes = false
-    };
+    private static SyncJob CloneJob(SyncJob job) => KassenSync.Core.Services.DurableJson.Clone(job);
 
     private sealed record JobFilterItem(string? JobId, string Name);
     private sealed record EnumOption<T>(string Name, T Value) where T : struct, Enum;

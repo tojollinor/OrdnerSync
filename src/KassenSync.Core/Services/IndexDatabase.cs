@@ -5,16 +5,20 @@ namespace KassenSync.Core.Services;
 
 public sealed class IndexDatabase
 {
+    private readonly string? _path;
+    public IndexDatabase() { }
+    public IndexDatabase(string databasePath) => _path = databasePath;
     public string ConnectionString => new SqliteConnectionStringBuilder
     {
-        DataSource = AppPaths.DatabasePath,
+        DataSource = _path ?? AppPaths.DatabasePath,
         Mode = SqliteOpenMode.ReadWriteCreate,
         Cache = SqliteCacheMode.Shared
     }.ToString();
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
-        AppPaths.EnsureDirectories();
+        if (_path is null) AppPaths.EnsureDirectories();
+        else Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_path))!);
 
         await using var connection = new SqliteConnection(ConnectionString);
         await connection.OpenAsync(cancellationToken);
@@ -365,6 +369,28 @@ public sealed class IndexDatabase
 
     private static string NormalizeRelativePath(string path)
         => path.Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar);
+
+    public async Task<Dictionary<string, string>> GetBaselinesForJobAsync(string jobId, CancellationToken ct = default)
+    {
+        await using var connection = new SqliteConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT relative_path, sha256 FROM sync_baselines WHERE job_id = $job";
+        command.Parameters.AddWithValue("$job", jobId);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadAsync(ct)) result[reader.GetString(0)] = reader.GetString(1);
+        return result;
+    }
+
+    public async Task RetireLegacyQueueAsync(CancellationToken ct = default)
+    {
+        await using var connection = new SqliteConnection(ConnectionString);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE indexed_files SET status = 7, last_error = 'Vorversion: aktueller Stand unter Abgleich und Konflikte.' WHERE status IN (0,1,2,6)";
+        await command.ExecuteNonQueryAsync(ct);
+    }
 
     private static async Task CreateCurrentSchemaAsync(
         SqliteConnection connection,

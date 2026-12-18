@@ -25,5 +25,6 @@ public enum FileTransferStatus
     Copied = 3,
     Failed = 4,
     SourceMissing = 5,
-    Conflict = 6
+    Conflict = 6,
+    Retired = 7
 }

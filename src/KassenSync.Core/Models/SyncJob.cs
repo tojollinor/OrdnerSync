@@ -14,6 +14,7 @@ public sealed class SyncJob
     public SyncMode Mode { get; set; } = SyncMode.OneWay;
     public List<string> AllowedExtensions { get; set; } = new();
     public bool PropagateDeletes { get; set; } = false;
+    public SyncOptions? Options { get; set; }
 }
 
 public enum SyncTargetType

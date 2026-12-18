@@ -44,6 +44,13 @@ public static class IpcMessageTypes
     public const string CopyProgress = "copy-progress";
     public const string CopyCompleted = "copy-completed";
     public const string SettingsChanged = "settings-changed";
+    public const string GetOverview = "get-sync-overview";
+    public const string ScanPreview = "scan-preview";
+    public const string VerifyAll = "verify-all-hashes";
+    public const string ApprovePlan = "approve-plan";
+    public const string ResolveConflicts = "resolve-conflicts";
+    public const string RestoreBackup = "restore-backup";
+    public const string BindFolders = "bind-folders";
 }
 
 public sealed record ServiceStatus(bool Running, DateTime UtcNow);
