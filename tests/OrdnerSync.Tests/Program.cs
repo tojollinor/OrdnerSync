@@ -4,6 +4,43 @@ using KassenSync.Core.Services;
 
 int passed = 0;
 var failures = new List<string>();
+await Test("Live sync: both directions, fast edits and three local versions", async () =>
+{
+    using var f = new Fixture();
+    f.Job.Options!.LiveSync = true;
+    f.Job.Options.BackupBeforeReplace = false;
+    f.Job.AllowedExtensions = new() { ".layout" };
+    const string file = "keyboard.layout";
+    f.WriteA(file, "v1", 1);
+    f.WriteB(file, "v0", 0);
+    File.SetLastWriteTimeUtc(f.B(file), DateTime.UtcNow.Date);
+    await f.Run();
+    Check(File.ReadAllText(f.B(file)) == "v1");
+    for (int version = 2; version <= 9; version++)
+    {
+        if (version % 2 == 0) f.WriteB(file, "v" + version, version);
+        else f.WriteA(file, "v" + version, version);
+        await f.Run();
+        Check(File.ReadAllText(f.A(file)) == "v" + version);
+        Check(File.ReadAllText(f.B(file)) == "v" + version);
+    }
+    f.Restart();
+    await f.Run();
+    Check((await f.Plan()).Count == 0);
+    string[] Versions(string path)
+    {
+        var files = Directory.GetFiles(path);
+        Check(files.All(file => file.EndsWith(".layout.bak", StringComparison.Ordinal)));
+        return files.Select(File.ReadAllText).Order().ToArray();
+    }
+    Check(Versions(f.A(".ordnersync-versionen")).SequenceEqual(new[] { "v3", "v5", "v7" }));
+    Check(Versions(f.B(".ordnersync-versionen")).SequenceEqual(new[] { "v4", "v6", "v8" }));
+    var backup = (await f.Engine.GetOverviewAsync()).Backups.First(x => x.Side == SyncSide.A);
+    var expected = File.ReadAllText(backup.StoragePath);
+    await f.Engine.RestoreAsync(backup.Id, f.Settings);
+    Check(File.ReadAllText(f.A(file)) == expected);
+    Check(Versions(f.A(".ordnersync-versionen")).Length == 3);
+});
 await Test("Network: encrypted account bound to share and job", () =>
 {
     using var rsa = System.Security.Cryptography.RSA.Create(3072);

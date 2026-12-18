@@ -121,7 +121,9 @@ public partial class MainWindow
     }
     private void OpenBackupFolder_Click(object sender, RoutedEventArgs e)
     {
-        var path = Path.Combine(AppPaths.DataDirectory,"Backups");
+        var path = BackupsGrid.SelectedItem is BackupEntry selected
+            ? Path.GetDirectoryName(selected.StoragePath)!
+            : Path.Combine(AppPaths.DataDirectory,"Backups");
         if (Directory.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
     }
 

@@ -18,6 +18,7 @@ public sealed class FolderRule
 
 public sealed class SyncOptions
 {
+    public bool LiveSync { get; set; }
     public string? NetworkSid { get; set; }
     public string? NetworkAccount { get; set; }
     public string? NetworkSecret { get; set; }

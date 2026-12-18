@@ -15,6 +15,8 @@ public sealed class SyncJob
     public List<string> AllowedExtensions { get; set; } = new();
     public bool PropagateDeletes { get; set; } = false;
     public SyncOptions? Options { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool LiveSync => Mode == SyncMode.Bidirectional && Options?.LiveSync == true;
 }
 
 public enum SyncTargetType

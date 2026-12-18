@@ -39,6 +39,11 @@ public sealed partial class JobRulesWindow : W.Window
             return panel;
         }
         var copy = Page("Kopieren / Konflikte");
+        if (job.Mode == SyncMode.Bidirectional)
+        {
+            Check(copy, "Laufender Abgleich – neueste Datei automatisch auf beide Seiten kopieren", o.LiveSync, v => o.LiveSync = v);
+            Text(copy, "Gilt auch beim ersten Abgleich und hat Vorrang vor Versionswahl, Vorschau und Löschweitergabe. Fehlende Dateien werden ergänzt. Die letzten drei ersetzten Versionen liegen je Seite als .bak-Dateien in .ordnersync-versionen. Der Schutz vor Massenänderungen bleibt aktiv.");
+        }
         Text(copy, "A ist der Quellordner, B der Zielordner. Entscheidungen gelten stets für die geprüften Dateiversionen.");
         Select(copy, "Vorhandene Dateien", o.Replacement, v => o.Replacement = v,
             (ReplacementMode.MissingOnly,"Nur fehlende Dateien ergänzen"), (ReplacementMode.Replace,"Dateien auch ersetzen"));

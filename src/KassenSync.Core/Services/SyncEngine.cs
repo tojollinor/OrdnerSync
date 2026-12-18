@@ -22,6 +22,8 @@ public sealed class SyncEngine : IDisposable
     private IndexedFile[] _publishedHistory = Array.Empty<IndexedFile>();
     public Func<SyncJob, Func<Task>, Task> RunAsJob { get; init; } = (_, action) => action();
     public Action<string, bool>? NetworkPresence { get; init; }
+    public event Action<SyncJob>? LiveScanStarting;
+    public event Action? SettingsSaved;
     public CopyStateStore? CopyState { get; set; }
     private string? _operationId;
     private int _completedCount;
@@ -94,6 +96,7 @@ public sealed class SyncEngine : IDisposable
         await _gate.WaitAsync(ct);
         try { AppSettingsValidator.Validate(settings); await store.SaveAsync(settings, ct); }
         finally { _gate.Release(); }
+        SettingsSaved?.Invoke();
     }
 
     public async Task ImportLegacyAsync(IndexDatabase database, AppSettings settings, CancellationToken ct = default)
@@ -159,6 +162,7 @@ public sealed class SyncEngine : IDisposable
                 {
                     await RunAsJob(job, async () =>
                     {
+                        if (execute && job.LiveSync) LiveScanStarting?.Invoke(job);
                         await ScanJobAsync(job, forceHash, ct);
                         if (NetworkAccess.Shares(job).Length > 0) NetworkPresence?.Invoke(job.Id, true);
                         if (execute) await ExecuteJobAsync(job, ct);
@@ -234,7 +238,7 @@ public sealed class SyncEngine : IDisposable
             if (state.RestoreHolds.Contains(path))
             { item.Action = PlanAction.Conflict; item.Reason = "Wiederhergestellte Datei geschützt; Freigabe erforderlich."; }
             item.Approved = state.Approvals.Contains(item.Token);
-            if ((o.BackupBeforeReplace && ((item.Action == PlanAction.CopyAToB && right is not null) || (item.Action == PlanAction.CopyBToA && left is not null))) || item.Action is PlanAction.KeepBoth or PlanAction.DeleteA or PlanAction.DeleteB)
+            if (((job.LiveSync || o.BackupBeforeReplace) && ((item.Action == PlanAction.CopyAToB && right is not null) || (item.Action == PlanAction.CopyBToA && left is not null))) || item.Action is PlanAction.KeepBoth or PlanAction.DeleteA or PlanAction.DeleteB)
                 item.Reason += " Vor dem Ersetzen/Löschen wird eine geprüfte Sicherung angelegt.";
             if (previous.TryGetValue(item.Token, out var prior)) item.Status = prior.Status;
             else item.Status = item.Action == PlanAction.Conflict ? "Konflikt" : item.Action == PlanAction.None ? "Übersprungen" : "Vorschau";
@@ -246,7 +250,7 @@ public sealed class SyncEngine : IDisposable
         bool mass = changed >= o.MassChangeCount || (changed >= 10 && state.BaselineA.Count > 0 && changed * 100L / Math.Max(1, state.BaselineA.Count) >= o.MassChangePercent);
         foreach (var item in active)
         {
-            if (!item.Approved && (o.PreviewRequired || mass || item.Action is PlanAction.DeleteA or PlanAction.DeleteB))
+            if (!item.Approved && ((!job.LiveSync && o.PreviewRequired) || mass || item.Action is PlanAction.DeleteA or PlanAction.DeleteB))
                 item.Status = mass ? "Massenänderung: Freigabe erforderlich" : "Freigabe erforderlich";
             else if (item.Status.StartsWith("Angehalten:", StringComparison.Ordinal)) item.Status = "Bereit";
         }
@@ -444,7 +448,7 @@ public sealed class SyncEngine : IDisposable
                 }
                 continue;
             }
-            if (!item.Approved && (item.Status.Contains("Freigabe", StringComparison.Ordinal) || o.PreviewRequired)) continue;
+            if (!item.Approved && (item.Status.Contains("Freigabe", StringComparison.Ordinal) || (!job.LiveSync && o.PreviewRequired))) continue;
             if (state.Attempts.GetValueOrDefault(item.Token) > o.RetryCount) continue;
             if (state.RetryAfter.TryGetValue(item.Token, out var retry) && retry > DateTime.UtcNow) continue;
             try
@@ -522,7 +526,7 @@ public sealed class SyncEngine : IDisposable
     private async Task ApplyAsync(SyncJob job, SyncPlanItem item, CancellationToken ct)
     {
         var a = SafePath(job.SourceFolder, item.RelativePath); var b = SafePath(job.TargetFolder, item.RelativePath);
-        bool backup = job.Options!.BackupBeforeReplace;
+        bool backup = job.Options!.BackupBeforeReplace || job.LiveSync;
         switch (item.Action)
         {
             case PlanAction.CopyAToB:
@@ -732,32 +736,62 @@ public sealed class SyncEngine : IDisposable
         var root = side == SyncSide.A ? job.SourceFolder : job.TargetFolder;
         var source = SafePath(root, relative);
         if (await CurrentAsync(root, relative, job.Options!.Links, ct) != snapshot) throw new IOException("Datei vor der Sicherung verändert.");
-        var id = Guid.NewGuid().ToString("N"); var directory = Path.Combine(_directory, "Backups", job.Id);
-        ServiceFiles.Write(() => Directory.CreateDirectory(directory));
-        var storage = Path.Combine(directory, id + ".backup");
+        var id = Guid.NewGuid().ToString("N");
+        var created = DateTime.UtcNow;
+        var storage = job.LiveSync
+            ? VersionPath(root, relative, created, id) + ".bak"
+            : Path.Combine(_directory, "Backups", job.Id, id + ".backup");
+        var directory = Path.GetDirectoryName(storage)!;
+        if (job.LiveSync) Directory.CreateDirectory(directory);
+        else ServiceFiles.Write(() => Directory.CreateDirectory(directory));
         EnsureSpace(storage, snapshot.Size);
         try
         {
-            if (snapshot.LinkTarget is not null) ServiceFiles.Write(() => DurableJson.Save(storage, snapshot));
+            if (snapshot.LinkTarget is not null)
+            {
+                if (job.LiveSync) DurableJson.Save(storage, snapshot);
+                else ServiceFiles.Write(() => DurableJson.Save(storage, snapshot));
+            }
             else
             {
                 await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, true);
-                await using (var output = ServiceFiles.CreateBackup(storage))
+                await using (var output = job.LiveSync
+                    ? new FileStream(storage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true)
+                    : ServiceFiles.CreateBackup(storage))
                 { await input.CopyToAsync(output, ct); output.Flush(true); }
                 if (await _hash.ComputeSha256Async(storage, ct) != snapshot.Hash) throw new InvalidDataException("Backup-Prüfung fehlgeschlagen; Original bleibt erhalten.");
             }
-            Journal.Backups.Add(new(id, job.Id, job.Name, relative, side, DateTime.UtcNow, snapshot, storage, root));
+            Journal.Backups.Add(new(id, job.Id, job.Name, relative, side, created, snapshot, storage, root));
             Log(job, relative, $"Version von {side} gesichert ({id})."); Save();
         }
         catch { if (File.Exists(storage)) File.Delete(storage); throw; }
     }
 
+    private static string VersionPath(string root, string relative, DateTime created, string id) =>
+        SafePath(root, Path.Combine(".ordnersync-versionen", Path.GetDirectoryName(relative) ?? "",
+            $"{created:yyyyMMdd-HHmmss-fffffff}-{id[..8]}-{Path.GetFileName(relative)}"));
+
+    private bool CentralBackup(BackupEntry entry) =>
+        Inside(Path.Combine(_directory, "Backups"), entry.StoragePath);
+
+    private static bool LocalVersion(SyncJob job, BackupEntry entry)
+    {
+        var root = entry.Side == SyncSide.A ? job.SourceFolder : job.TargetFolder;
+        if (!string.Equals(root, entry.OriginalRoot, StringComparison.OrdinalIgnoreCase)) return false;
+        var originalPath = VersionPath(root, entry.RelativePath, entry.CreatedUtc, entry.Id);
+        return entry.StoragePath.Equals(originalPath + ".bak", StringComparison.OrdinalIgnoreCase) ||
+            entry.StoragePath.Equals(originalPath, StringComparison.OrdinalIgnoreCase);
+    }
+
     private void PruneBackups(SyncJob job)
     {
-        foreach (var group in Journal.Backups.Where(x => x.JobId == job.Id).GroupBy(x => (x.RelativePath.ToUpperInvariant(), x.Side)))
-            foreach (var entry in group.OrderByDescending(x => x.CreatedUtc).Skip(job.Options!.BackupVersions).ToArray())
+        var entries = Journal.Backups.Where(x => x.JobId == job.Id &&
+            (job.LiveSync ? LocalVersion(job, x) : CentralBackup(x)));
+        foreach (var group in entries.GroupBy(x => (x.RelativePath.ToUpperInvariant(), x.Side)))
+            foreach (var entry in group.OrderByDescending(x => x.CreatedUtc).Skip(job.LiveSync ? 3 : job.Options!.BackupVersions).ToArray())
             {
-                if (File.Exists(entry.StoragePath)) ServiceFiles.Write(() => File.Delete(entry.StoragePath));
+                if (job.LiveSync) File.Delete(entry.StoragePath);
+                else ServiceFiles.Write(() => File.Delete(entry.StoragePath));
                 Journal.Backups.Remove(entry);
             }
     }
@@ -815,7 +849,7 @@ public sealed class SyncEngine : IDisposable
             await RunAsJob(job, async () =>
             {
                 CheckRoots(job);
-                if (!Inside(Path.Combine(_directory, "Backups"), backup.StoragePath)) throw new IOException("Ungültiger Sicherungspfad.");
+                if (!CentralBackup(backup) && !LocalVersion(job, backup)) throw new IOException("Ungültiger Sicherungspfad.");
                 var root = backup.Side == SyncSide.A ? job.SourceFolder : job.TargetFolder;
                 if (backup.OriginalRoot is not null && !Path.GetFullPath(root).Equals(Path.GetFullPath(backup.OriginalRoot), StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Der Jobordner wurde seit der Sicherung geändert. Sicherung über den Sicherungsordner am ursprünglichen Ort wiederherstellen.");
@@ -850,6 +884,7 @@ public sealed class SyncEngine : IDisposable
                     if (await CurrentAsync(root, backup.RelativePath, job.Options.Links, ct) != current) throw new IOException("Datei während der Wiederherstellung verändert.");
                     await CommitAsync(temp, destination, current, job, ct);
                     Log(job, backup.RelativePath, "Backup wiederhergestellt; automatisches Ersetzen bis zur Freigabe gesperrt."); Save();
+                    PruneBackups(job);
                 }
                 finally { if (File.Exists(temp) || new FileInfo(temp).LinkTarget is not null) File.Delete(temp); Journal.Staging.Remove(temp); Save(); }
             });

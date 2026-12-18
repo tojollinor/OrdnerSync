@@ -13,6 +13,23 @@ public static class SyncPolicy
         var mode = rule?.Mode ?? job.Mode;
         var replacement = rule?.Replacement ?? o.Replacement;
         if (a is null && b is null) return (PlanAction.None, "Auf beiden Seiten gelöscht.");
+        if (job.LiveSync && mode == SyncMode.Bidirectional)
+        {
+            if (a is null || b is null)
+                return (a is null ? PlanAction.CopyBToA : PlanAction.CopyAToB, "Laufender Abgleich: fehlende Datei ergänzen.");
+            if (a.Hash == b.Hash && a.LinkTarget == b.LinkTarget)
+                return (PlanAction.None, "Inhalte identisch.");
+            if (rule?.Replacement == ReplacementMode.MissingOnly)
+                return (PlanAction.None, "Unterordnerregel erlaubt nur Ergänzungen.");
+            if (a.ModifiedTicks != b.ModifiedTicks)
+                return (a.ModifiedTicks > b.ModifiedTicks ? PlanAction.CopyAToB : PlanAction.CopyBToA,
+                    "Laufender Abgleich: neuere Datei übernehmen.");
+            bool changedA = baselineA?.Hash != a.Hash;
+            bool changedB = baselineB?.Hash != b.Hash;
+            if (changedA != changedB)
+                return (changedA ? PlanAction.CopyAToB : PlanAction.CopyBToA, "Gleiche Zeit, nur eine Seite geändert.");
+            return (PlanAction.KeepBoth, "Gleiche Zeit und unterschiedliche Inhalte. Beide behalten.");
+        }
         if (a is null || b is null)
         {
             var survivor = a ?? b!;

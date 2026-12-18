@@ -1,5 +1,9 @@
 # Releases
 
+## 0.4.2
+
+- [Laufender bidirektionaler Abgleich und drei lokale .bak-Versionen je Datei und Seite](docs/UPDATE-0.4.2.md)
+
 ## 0.4.1
 
 - Laufwerkswurzeln und direkte Freigaben als Quelle und Ziel
