@@ -1,5 +1,12 @@
 # Releases
 
+## 0.4.1
+
+- Laufwerkswurzeln und direkte Freigaben als Quelle und Ziel
+- Netzlaufwerke beim Speichern in UNC-Pfade auflösen
+- Windows-Sitzung oder verschlüsselte Zugangsdaten pro Job, Verbindungstest und automatische Wiederverbindung
+- [Einrichtung und ZIP-Update](docs/UPDATE-0.4.1.md)
+
 ## 0.4.0
 
 - fehlende Dateien ergänzen oder vorhandene ersetzen; neuere, ältere, A-, B- oder beide Versionen behalten

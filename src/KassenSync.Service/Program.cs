@@ -54,7 +54,12 @@ builder.Services.AddSingleton<TargetPathService>();
 builder.Services.AddSingleton<FileCopyService>();
 builder.Services.AddSingleton<CopyStateStore>();
 builder.Services.AddSingleton<JobRuntimeStateStore>();
-builder.Services.AddSingleton(provider => new SyncEngine { CopyState = provider.GetRequiredService<CopyStateStore>() });
+builder.Services.AddSingleton(provider => new SyncEngine
+{
+    CopyState = provider.GetRequiredService<CopyStateStore>(),
+    RunAsJob = NetworkSession.Run,
+    NetworkPresence = provider.GetRequiredService<JobRuntimeStateStore>().UpdateTargetPresence
+});
 builder.Services.AddHostedService<Worker>();
 builder.Services.AddHostedService<SyncHostedService>();
 builder.Services.AddHostedService<IpcServerHostedService>();

@@ -37,8 +37,7 @@ public sealed class FolderIndexer(
             return null;
 
         var full = Path.GetFullPath(fullPath);
-        var root = Path.GetFullPath(sourceRoot)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sourceRoot));
         var relative = Path.GetRelativePath(root, full);
 
         if (relative == ".." ||
@@ -247,10 +246,9 @@ public sealed class FolderIndexer(
 
     private static string BuildPathInsideRoot(string root, string relativePath)
     {
-        var fullRoot = Path.GetFullPath(root)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var fullPath = Path.GetFullPath(Path.Combine(fullRoot, relativePath));
-        var prefix = fullRoot + Path.DirectorySeparatorChar;
+        var prefix = fullRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
         if (!fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(fullPath, fullRoot, StringComparison.OrdinalIgnoreCase))
@@ -262,10 +260,9 @@ public sealed class FolderIndexer(
 
     private static bool IsInsideRoot(string path, string root)
     {
-        var fullRoot = Path.GetFullPath(root)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var fullPath = Path.GetFullPath(path);
-        var rootWithSeparator = fullRoot + Path.DirectorySeparatorChar;
+        var rootWithSeparator = fullRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
         return fullPath.StartsWith(
             rootWithSeparator,

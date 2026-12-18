@@ -7,7 +7,7 @@ using C = System.Windows.Controls;
 
 namespace KassenSync.App;
 
-public sealed class JobRulesWindow : W.Window
+public sealed partial class JobRulesWindow : W.Window
 {
     public SyncJob Job { get; }
     private readonly List<Action> _save = new();
@@ -24,9 +24,9 @@ public sealed class JobRulesWindow : W.Window
         var buttons = new C.StackPanel { Orientation = C.Orientation.Horizontal, HorizontalAlignment = W.HorizontalAlignment.Right, Margin = new W.Thickness(0,12,0,0) };
         C.DockPanel.SetDock(buttons, C.Dock.Bottom); dock.Children.Add(buttons);
         var ok = new C.Button { Content = "Übernehmen", Padding = new W.Thickness(18,8,18,8), IsDefault = true };
-        ok.Click += (_, _) =>
+        ok.Click += async (_, _) =>
         {
-            try { SaveFields(); AppSettingsValidator.Validate(new AppSettings { Jobs = new() { Job } }); DialogResult = true; }
+            try { await _prepareNetwork(); SaveFields(); AppSettingsValidator.Validate(new AppSettings { Jobs = new() { Job } }); DialogResult = true; }
             catch (Exception ex) { W.MessageBox.Show(this, ex.Message, "Jobregeln prüfen", W.MessageBoxButton.OK, W.MessageBoxImage.Warning); }
         };
         buttons.Children.Add(ok);
@@ -64,6 +64,7 @@ public sealed class JobRulesWindow : W.Window
         Check(copy, "Löschungen weitergeben (mit Backup und einzelner Freigabe)", Job.PropagateDeletes, v => Job.PropagateDeletes = v);
         Check(copy, "Fehlende früher synchronisierte Dateien wieder ergänzen, wenn Löschweitergabe aus ist", o.RestoreMissingFiles, v => o.RestoreMissingFiles = v);
         Text(copy, "Ein unerreichbarer Ordner gilt niemals als gelöscht. Bei Löschung gegen Inhaltsänderung entsteht ein Konflikt.");
+        NetworkPage(Page("Netzwerk"));
         var safe = Page("Sicherheit / Backups");
         Check(safe, "Vorschau vor jeder Übertragung freigeben", o.PreviewRequired, v => o.PreviewRequired = v);
         Check(safe, "Vor jedem Ersetzen ein geprüftes Backup erstellen", o.BackupBeforeReplace, v => o.BackupBeforeReplace = v);
@@ -81,6 +82,7 @@ public sealed class JobRulesWindow : W.Window
             if (W.MessageBox.Show(this, $"Diese Ordner als richtige Sync-Ordner bestätigen?\n\nA: {Job.SourceFolder}\nB: {Job.TargetFolder}\n\nEine kleine Identitätsdatei wird in beiden Ordnern angelegt.", "Ordner verbinden", W.MessageBoxButton.YesNo, W.MessageBoxImage.Question) != W.MessageBoxResult.Yes) return;
             try
             {
+                await _prepareNetwork();
                 SaveFields();
                 var bound = await _client.SendAsync<SyncJob>(IpcMessageTypes.BindFolders, Job);
                 o.SourceIdentity = bound.Options!.SourceIdentity; o.TargetIdentity = bound.Options.TargetIdentity;

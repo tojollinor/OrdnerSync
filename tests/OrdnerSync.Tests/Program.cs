@@ -4,6 +4,48 @@ using KassenSync.Core.Services;
 
 int passed = 0;
 var failures = new List<string>();
+await Test("Network: encrypted account bound to share and job", () =>
+{
+    using var rsa = System.Security.Cryptography.RSA.Create(3072);
+    var job = new SyncJob { TargetFolder = @"\\server\share\folder", Options = new() };
+    var user = @"server\user";
+    job.Options.NetworkSecret = NetworkAccess.Encrypt(job, user, "Test-Passwort", Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo()));
+    Check(!JsonSerializer.Serialize(job).Contains("Test-Passwort"));
+    var clear = rsa.Decrypt(Convert.FromBase64String(job.Options.NetworkSecret), System.Security.Cryptography.RSAEncryptionPadding.OaepSHA256);
+    Check(clear[..32].SequenceEqual(NetworkAccess.Binding(job,user)));
+    Check(System.Text.Encoding.UTF8.GetString(clear[32..]) == "Test-Passwort");
+    job.TargetFolder = @"\\other\share";
+    Check(!clear[..32].SequenceEqual(NetworkAccess.Binding(job,user)));
+    return Task.CompletedTask;
+});
+await Test("Network: interrupted session retries on next run", async () =>
+{
+    using var f = new Fixture();
+    f.Engine.Dispose();
+    int calls = 0;
+    f.Engine = new SyncEngine(f.Data)
+    {
+        RunAsJob = (_, run) => ++calls == 1 ? throw new IOException("Offline") : run()
+    };
+    f.Auto();
+    f.WriteA("x.txt", "retry");
+    await f.Run();
+    Check(!File.Exists(f.B("x.txt")));
+    await f.Run();
+    Check(File.ReadAllText(f.B("x.txt")) == "retry");
+});
+if (OperatingSystem.IsWindows())
+{
+    foreach (var target in new[] { @"Z:\", @"\\server\share", @"\\server\share\", @"\\server\share\folder" })
+    {
+        var job = new SyncJob { Name = "Root", SourceFolder = @"C:\Input", TargetFolder = target };
+        var settings = new AppSettings { Jobs = new() { job } };
+        AppSettingsValidator.Validate(settings);
+        AppSettingsValidator.Validate(settings);
+        Check(job.TargetFolder == Path.TrimEndingDirectorySeparator(target));
+        Check(new TargetPathService().GetTargetRoot(job, SyncSide.A) == job.TargetFolder);
+    }
+}
 async Task Test(string name, Func<Task> test)
 {
     try { await test().WaitAsync(TimeSpan.FromSeconds(30)); passed++; Console.WriteLine("PASS " + name); }

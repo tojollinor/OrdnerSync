@@ -26,10 +26,8 @@ public static class AppSettingsValidator
             if (string.IsNullOrWhiteSpace(job.TargetFolder) || !Path.IsPathFullyQualified(job.TargetFolder))
                 throw new InvalidOperationException($"Beim Job '{job.Name}' muss das Ziel ein vollständiger Ordnerpfad sein.");
 
-            var source = Path.GetFullPath(job.SourceFolder.Trim())
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var target = Path.GetFullPath(job.TargetFolder.Trim())
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(job.SourceFolder.Trim()));
+            var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(job.TargetFolder.Trim()));
 
             if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Beim Job '{job.Name}' dürfen Quelle und Ziel nicht identisch sein.");
@@ -41,6 +39,14 @@ public static class AppSettingsValidator
             job.Name = job.Name.Trim();
             job.SourceFolder = source;
             job.TargetFolder = target;
+            foreach (var path in new[] { source, target }.Where(p => p.StartsWith(@"\\")))
+            {
+                var parts = path[2..].Split('\\');
+                if (parts.Length < 2 || parts[0] is "." or "?" or "" || string.IsNullOrWhiteSpace(parts[1]))
+                    throw new InvalidOperationException(@"Netzwerkpfad bitte als \\Server\Freigabe angeben.");
+            }
+            if (NetworkAccess.Shares(job).Length == 0 && job.Options is { } local)
+                local.NetworkAccount = local.NetworkSecret = local.NetworkSid = null;
             job.AllowedExtensions = SettingsMigration.NormalizeExtensions(job.AllowedExtensions);
             ValidateOptions(job);
         }

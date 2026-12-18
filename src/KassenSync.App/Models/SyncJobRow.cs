@@ -130,6 +130,13 @@ public sealed class SyncJobRow : INotifyPropertyChanged
         get
         {
             if (!Enabled) return "Inaktiv";
+            if (SourceFolder.StartsWith(@"\\") || TargetFolder.StartsWith(@"\\"))
+                return _runtimeTargetPresent switch
+                {
+                    true => "Bereit",
+                    false => "Netzwerkjob angehalten",
+                    null => "Netzwerkprüfung ausstehend"
+                };
             if (string.IsNullOrWhiteSpace(SourceFolder) || !Directory.Exists(SourceFolder))
                 return "Quelle fehlt";
 
@@ -158,7 +165,27 @@ public sealed class SyncJobRow : INotifyPropertyChanged
         _ => System.Windows.Media.Brushes.Firebrick
     };
 
-    public SyncJob ToModel() => KassenSync.Core.Services.DurableJson.Clone(_job);
+    public SyncJob ToModel()
+    {
+        var job = KassenSync.Core.Services.DurableJson.Clone(_job);
+        job.SourceFolder = ResolveNetworkDrive(job.SourceFolder);
+        job.TargetFolder = ResolveNetworkDrive(job.TargetFolder);
+        return job;
+    }
+
+    // Laufwerkszuordnungen sind nur in der interaktiven Windows-Sitzung sichtbar.
+    private static string ResolveNetworkDrive(string path)
+    {
+        var value = path.Trim();
+        if (!System.IO.Path.IsPathFullyQualified(value) || value[1] != ':') return value;
+        var remote = new System.Text.StringBuilder(32768);
+        int length = remote.Capacity;
+        if (WNetGetConnection(value[..2], remote, ref length) != 0) return value;
+        return System.IO.Path.Combine(remote.ToString(), System.IO.Path.GetFullPath(value)[3..]);
+    }
+
+    [System.Runtime.InteropServices.DllImport("mpr.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int WNetGetConnection(string drive, System.Text.StringBuilder remote, ref int length);
 
     public void ApplyRules(SyncJob edited)
     {

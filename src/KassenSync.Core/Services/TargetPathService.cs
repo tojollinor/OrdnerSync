@@ -25,8 +25,7 @@ public sealed class TargetPathService
             throw new InvalidOperationException(
                 $"Beim Job '{job.Name}' ist kein Zielordner konfiguriert.");
 
-        return Path.GetFullPath(configured.Trim())
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(configured.Trim()));
     }
 
     public string GetDestinationPath(IndexedFile file, SyncJob job)

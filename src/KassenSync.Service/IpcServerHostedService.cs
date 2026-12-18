@@ -90,7 +90,14 @@ public sealed class IpcServerHostedService(
         {
             var request = JsonSerializer.Deserialize<IpcRequest>(line, JsonOptions)
                           ?? throw new InvalidOperationException("Ungültige IPC-Anfrage.");
-            response = await HandleRequestAsync(request, cancellationToken);
+            string? sid = null;
+            if (request.Type is IpcMessageTypes.SaveSettings or IpcMessageTypes.TestNetwork or IpcMessageTypes.BindFolders)
+                ((NamedPipeServerStream)stream).RunAsClient(() =>
+                {
+                    using var identity = WindowsIdentity.GetCurrent();
+                    sid = identity.User!.Value;
+                });
+            response = await HandleRequestAsync(request, cancellationToken, sid);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -101,10 +108,32 @@ public sealed class IpcServerHostedService(
         await writer.WriteLineAsync(JsonSerializer.Serialize(response, JsonOptions));
     }
 
-    private async Task<IpcResponse> HandleRequestAsync(IpcRequest request, CancellationToken cancellationToken)
+    private async Task<IpcResponse> HandleRequestAsync(IpcRequest request, CancellationToken cancellationToken, string? sid)
     {
+        void SetIdentity(SyncJob job)
+        {
+            job.Options ??= SyncOptions.Legacy(job);
+            job.Options.NetworkSid = NetworkAccess.Shares(job).Length > 0 && job.Options.NetworkSecret is null ? sid : null;
+        }
         switch (request.Type)
         {
+            case IpcMessageTypes.NetworkKey:
+                return IpcResponse.Ok(NetworkSession.PublicKey());
+            case IpcMessageTypes.TestNetwork:
+            {
+                var job = request.Payload.Deserialize<SyncJob>(JsonOptions)!;
+                SetIdentity(job);
+                await NetworkSession.Run(job, () =>
+                {
+                    foreach (var path in new[] { job.SourceFolder, job.TargetFolder }.Where(p => p.StartsWith(@"\\")))
+                    {
+                        using var entries = Directory.EnumerateFileSystemEntries(path).GetEnumerator();
+                        entries.MoveNext();
+                    }
+                    return Task.CompletedTask;
+                });
+                return IpcResponse.Ok("Verbindung erfolgreich. Der Dienst kann die Netzwerkordner lesen.");
+            }
             case IpcMessageTypes.GetStatus:
                 return IpcResponse.Ok(new ServiceStatus(true, DateTime.UtcNow));
             case IpcMessageTypes.GetFiles:
@@ -140,7 +169,8 @@ public sealed class IpcServerHostedService(
             case IpcMessageTypes.BindFolders:
             {
                 var job = request.Payload.Deserialize<SyncJob>(JsonOptions)!;
-                await engine.BindFoldersAsync(job, cancellationToken);
+                SetIdentity(job);
+                await NetworkSession.Run(job, () => engine.BindFoldersAsync(job, cancellationToken));
                 return IpcResponse.Ok(job);
             }
             case IpcMessageTypes.GetSettings:
@@ -152,6 +182,7 @@ public sealed class IpcServerHostedService(
                 var settings = request.Payload.Deserialize<AppSettings>(JsonOptions)
                                ?? throw new InvalidOperationException("Einstellungen konnten nicht gelesen werden.");
                 AppSettingsValidator.Validate(settings);
+                foreach (var job in settings.Jobs) SetIdentity(job);
                 await engine.SaveSettingsAsync(settingsStore, settings, cancellationToken);
                 return IpcResponse.Ok(settings);
             }

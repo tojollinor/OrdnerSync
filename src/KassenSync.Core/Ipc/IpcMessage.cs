@@ -30,6 +30,8 @@ public sealed class IpcResponse
 
 public static class IpcMessageTypes
 {
+    public const string NetworkKey = "NetworkKey";
+    public const string TestNetwork = "TestNetwork";
     public const string GetStatus = "get-status";
     public const string GetFiles = "get-files";
     public const string GetSettings = "get-settings";

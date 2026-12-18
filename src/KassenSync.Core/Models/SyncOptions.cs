@@ -18,6 +18,9 @@ public sealed class FolderRule
 
 public sealed class SyncOptions
 {
+    public string? NetworkSid { get; set; }
+    public string? NetworkAccount { get; set; }
+    public string? NetworkSecret { get; set; }
     public ReplacementMode Replacement { get; set; } = ReplacementMode.Replace;
     public VersionPreference Version { get; set; } = VersionPreference.Newer;
     public ConflictHandling Conflict { get; set; } = ConflictHandling.Both;

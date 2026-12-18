@@ -20,6 +20,8 @@ public sealed class SyncEngine : IDisposable
     private readonly List<string> _problems = new();
     private volatile SyncOverview? _published;
     private IndexedFile[] _publishedHistory = Array.Empty<IndexedFile>();
+    public Func<SyncJob, Func<Task>, Task> RunAsJob { get; init; } = (_, action) => action();
+    public Action<string, bool>? NetworkPresence { get; init; }
     public CopyStateStore? CopyState { get; set; }
     private string? _operationId;
     private int _completedCount;
@@ -57,7 +59,7 @@ public sealed class SyncEngine : IDisposable
     }
     private void Save()
     {
-        DurableJson.Save(_journalPath, Journal);
+        ServiceFiles.Write(() => DurableJson.Save(_journalPath, Journal));
         Publish();
     }
     private void Publish()
@@ -137,9 +139,14 @@ public sealed class SyncEngine : IDisposable
                 {
                     try
                     {
-                        CheckRoots(owner); RejectLinkedParents(staged);
-                        if (File.Exists(staged)) File.Delete(staged);
-                        Journal.Staging.Remove(staged);
+                        await RunAsJob(owner, () =>
+                        {
+                            CheckRoots(owner);
+                            RejectLinkedParents(staged);
+                            if (File.Exists(staged)) File.Delete(staged);
+                            Journal.Staging.Remove(staged);
+                            return Task.CompletedTask;
+                        });
                     }
                     catch (IOException ex) { _problems.Add("Temporäre Datei bleibt bis zur sicheren Wiederverbindung erhalten: " + ex.Message); }
                 }
@@ -150,12 +157,17 @@ public sealed class SyncEngine : IDisposable
                 ct.ThrowIfCancellationRequested();
                 try
                 {
-                    await ScanJobAsync(job, forceHash, ct);
-                    if (execute) await ExecuteJobAsync(job, ct);
+                    await RunAsJob(job, async () =>
+                    {
+                        await ScanJobAsync(job, forceHash, ct);
+                        if (NetworkAccess.Shares(job).Length > 0) NetworkPresence?.Invoke(job.Id, true);
+                        if (execute) await ExecuteJobAsync(job, ct);
+                    });
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
                 {
+                    if (NetworkAccess.Shares(job).Length > 0) NetworkPresence?.Invoke(job.Id, false);
                     _problems.Add($"{job.Name}: {ex.Message}");
                     if (Journal.Jobs.TryGetValue(job.Id, out var state))
                         foreach (var item in state.Plan) item.Status = "Angehalten: " + ex.Message;
@@ -280,7 +292,9 @@ public sealed class SyncEngine : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var directory = directories.Pop();
-            var resolved = new DirectoryInfo(directory).ResolveLinkTarget(true)?.FullName ?? Path.GetFullPath(directory);
+            if (!IsShareRoot(directory) && File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"Ordner wurde durch eine Verknüpfung ersetzt: {directory}");
+            var resolved = Path.GetFullPath(directory);
             if (!visited.Add(resolved)) continue;
             foreach (var path in Directory.EnumerateFileSystemEntries(directory))
             {
@@ -340,12 +354,36 @@ public sealed class SyncEngine : IDisposable
             ? await SnapshotAsync(path, true, links, root, ct) : null;
     }
 
+    private static bool IsShareRoot(string path) =>
+        path.StartsWith(@"\\", StringComparison.Ordinal) &&
+        Path.TrimEndingDirectorySeparator(path) == Path.GetPathRoot(path);
+
     private void CheckRoots(SyncJob job)
     {
         foreach (var (root, identity) in new[] { (job.SourceFolder, job.Options!.SourceIdentity), (job.TargetFolder, job.Options!.TargetIdentity) })
         {
-            if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"Ordner nicht erreichbar: {root}. Keine Löschungen oder Übertragungen.");
-            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) throw new IOException("Als Sync-Wurzel bitte einen echten Ordner verwenden, keine Ordnerverknüpfung.");
+            try
+            {
+                if (!Path.IsPathFullyQualified(root))
+                    throw new IOException("Unvollständiger Pfad. Bitte den Job erneut speichern.");
+                if (IsShareRoot(root))
+                {
+                    // Freigabewurzeln unterstützen nicht immer die Windows-Attributabfrage.
+                    using var entries = Directory.EnumerateFileSystemEntries(root).GetEnumerator();
+                    entries.MoveNext();
+                }
+                else
+                {
+                    var attributes = File.GetAttributes(root);
+                    if (!attributes.HasFlag(FileAttributes.Directory)) throw new IOException("Der Pfad bezeichnet eine Datei.");
+                    if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Ordnerverknüpfung als Sync-Wurzel.");
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                var account = job.Options.NetworkAccount ?? Environment.UserName;
+                throw new IOException($"Ordner nicht erreichbar: {root}. {ex.Message} (Konto: {account}). Keine Löschungen oder Übertragungen.", ex.HResult);
+            }
             if (Inside(root, _directory) || Inside(_directory, root)) throw new IOException("Sync-Ordner und OrdnerSync-Datenverzeichnis dürfen sich nicht überlappen.");
             if (job.Options.VerifyFolderIdentity || (job.Options.RequireUsbIdentity && job.TargetType == SyncTargetType.UsbDrive))
             {
@@ -447,6 +485,12 @@ public sealed class SyncEngine : IDisposable
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
+                if (ex is IOException && NetworkAccess.Shares(job).Length > 0 &&
+                    (ex.HResult & 0xffff) is 53 or 54 or 59 or 64 or 67 or 121 or 1201 or 1222 or 1231 or 1232 or 1236 or 2250)
+                {
+                    _operationFailure = ex.Message;
+                    throw new IOException("Netzwerkverbindung unterbrochen. Neuer Versuch beim nächsten Abgleich. " + ex.Message, ex);
+                }
                 int attempts = state.Attempts.GetValueOrDefault(item.Token) + 1;
                 _operationFailure = ex.Message;
                 state.Attempts[item.Token] = ex is UnauthorizedAccessException or InvalidDataException or NotSupportedException ? o.RetryCount + 1 : attempts;
@@ -637,29 +681,32 @@ public sealed class SyncEngine : IDisposable
         {
             var job = settings.Jobs.FirstOrDefault(x => x.Id == pending.JobId)
                 ?? throw new IOException("Offener Dateiaustausch gehört zu einem entfernten Job; Wiederherstellung prüfen: " + pending.Recovery);
-            CheckRoots(job);
-            var root = Inside(job.SourceFolder, pending.Target) ? job.SourceFolder : job.TargetFolder;
-            if (!Inside(root, pending.Target) || !pending.Recovery.StartsWith(pending.Target + ".ordnersync-", StringComparison.OrdinalIgnoreCase) || !pending.Recovery.EndsWith(".recovery", StringComparison.Ordinal))
-                throw new IOException("Ungültiger Wiederherstellungspfad; Automatik angehalten.");
-            RejectLinkedParents(pending.Target);
-            bool targetExists = File.Exists(pending.Target) || new FileInfo(pending.Target).LinkTarget is not null;
-            bool recoveryExists = File.Exists(pending.Recovery) || new FileInfo(pending.Recovery).LinkTarget is not null;
-            if (recoveryExists)
+            await RunAsJob(job, async () =>
             {
-                if (!targetExists) File.Move(pending.Recovery, pending.Target, false);
-                else
+                CheckRoots(job);
+                var root = Inside(job.SourceFolder, pending.Target) ? job.SourceFolder : job.TargetFolder;
+                if (!Inside(root, pending.Target) || !pending.Recovery.StartsWith(pending.Target + ".ordnersync-", StringComparison.OrdinalIgnoreCase) || !pending.Recovery.EndsWith(".recovery", StringComparison.Ordinal))
+                    throw new IOException("Ungültiger Wiederherstellungspfad; Automatik angehalten.");
+                RejectLinkedParents(pending.Target);
+                bool targetExists = File.Exists(pending.Target) || new FileInfo(pending.Target).LinkTarget is not null;
+                bool recoveryExists = File.Exists(pending.Recovery) || new FileInfo(pending.Recovery).LinkTarget is not null;
+                if (recoveryExists)
                 {
-                    var current = await SnapshotAsync(pending.Target, true, LinkHandling.CopyLink, root, ct);
-                    var old = await SnapshotAsync(pending.Recovery, true, LinkHandling.CopyLink, root, ct);
-                    bool knownTarget = (current.Hash == pending.Replacement.Hash && current.LinkTarget == pending.Replacement.LinkTarget) ||
-                        (current.Hash == pending.Previous.Hash && current.LinkTarget == pending.Previous.LinkTarget);
-                    if (!knownTarget || old.Hash != pending.Previous.Hash || old.LinkTarget != pending.Previous.LinkTarget)
-                        throw new IOException("Gleichzeitige Änderung bei unterbrochenem Dateiaustausch. Alle Versionen bleiben erhalten; bitte prüfen: " + pending.Recovery);
-                    File.Delete(pending.Recovery);
+                    if (!targetExists) File.Move(pending.Recovery, pending.Target, false);
+                    else
+                    {
+                        var current = await SnapshotAsync(pending.Target, true, LinkHandling.CopyLink, root, ct);
+                        var old = await SnapshotAsync(pending.Recovery, true, LinkHandling.CopyLink, root, ct);
+                        bool knownTarget = (current.Hash == pending.Replacement.Hash && current.LinkTarget == pending.Replacement.LinkTarget) ||
+                            (current.Hash == pending.Previous.Hash && current.LinkTarget == pending.Previous.LinkTarget);
+                        if (!knownTarget || old.Hash != pending.Previous.Hash || old.LinkTarget != pending.Previous.LinkTarget)
+                            throw new IOException("Gleichzeitige Änderung bei unterbrochenem Dateiaustausch. Alle Versionen bleiben erhalten; bitte prüfen: " + pending.Recovery);
+                        File.Delete(pending.Recovery);
+                    }
                 }
-            }
-            else if (!targetExists) throw new IOException("Datei und interne Wiederherstellung fehlen; Automatik bleibt angehalten: " + pending.Target);
-            Journal.PendingSwaps.Remove(pending); Log(job, Path.GetRelativePath(root, pending.Target), "Unterbrochenen Dateiaustausch vor dem nächsten Abgleich wiederhergestellt."); Save();
+                else if (!targetExists) throw new IOException("Datei und interne Wiederherstellung fehlen; Automatik bleibt angehalten: " + pending.Target);
+                Journal.PendingSwaps.Remove(pending); Log(job, Path.GetRelativePath(root, pending.Target), "Unterbrochenen Dateiaustausch vor dem nächsten Abgleich wiederhergestellt."); Save();
+            });
         }
     }
 
@@ -686,16 +733,16 @@ public sealed class SyncEngine : IDisposable
         var source = SafePath(root, relative);
         if (await CurrentAsync(root, relative, job.Options!.Links, ct) != snapshot) throw new IOException("Datei vor der Sicherung verändert.");
         var id = Guid.NewGuid().ToString("N"); var directory = Path.Combine(_directory, "Backups", job.Id);
-        Directory.CreateDirectory(directory);
+        ServiceFiles.Write(() => Directory.CreateDirectory(directory));
         var storage = Path.Combine(directory, id + ".backup");
         EnsureSpace(storage, snapshot.Size);
         try
         {
-            if (snapshot.LinkTarget is not null) DurableJson.Save(storage, snapshot);
+            if (snapshot.LinkTarget is not null) ServiceFiles.Write(() => DurableJson.Save(storage, snapshot));
             else
             {
                 await using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, true);
-                await using (var output = new FileStream(storage, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1024 * 1024, true))
+                await using (var output = ServiceFiles.CreateBackup(storage))
                 { await input.CopyToAsync(output, ct); output.Flush(true); }
                 if (await _hash.ComputeSha256Async(storage, ct) != snapshot.Hash) throw new InvalidDataException("Backup-Prüfung fehlgeschlagen; Original bleibt erhalten.");
             }
@@ -710,7 +757,7 @@ public sealed class SyncEngine : IDisposable
         foreach (var group in Journal.Backups.Where(x => x.JobId == job.Id).GroupBy(x => (x.RelativePath.ToUpperInvariant(), x.Side)))
             foreach (var entry in group.OrderByDescending(x => x.CreatedUtc).Skip(job.Options!.BackupVersions).ToArray())
             {
-                if (File.Exists(entry.StoragePath)) File.Delete(entry.StoragePath);
+                if (File.Exists(entry.StoragePath)) ServiceFiles.Write(() => File.Delete(entry.StoragePath));
                 Journal.Backups.Remove(entry);
             }
     }
@@ -741,7 +788,7 @@ public sealed class SyncEngine : IDisposable
                 var job = settings.Jobs.Single(x => x.Id == item.JobId);
                 if (Journal.Jobs[job.Id].Configuration != Digest(Path.GetFullPath(job.SourceFolder) + "|" + Path.GetFullPath(job.TargetFolder)) + ":" + Digest(JsonSerializer.Serialize(job)))
                     throw new IOException("Jobregeln wurden seit der Vorschau verändert. Bitte neu prüfen.");
-                await VerifyItemAsync(job, item, ct);
+                await RunAsJob(job, () => VerifyItemAsync(job, item, ct));
                 if (request.Choice == ConflictChoice.Both && (item.A is null || item.B is null))
                     throw new InvalidOperationException("Bei Löschkonflikten bitte eine Seite wählen oder überspringen.");
             }
@@ -765,44 +812,47 @@ public sealed class SyncEngine : IDisposable
             if (reload is not null) settings = await reload();
             var backup = Journal.Backups.Single(x => x.Id == id);
             var job = settings.Jobs.Single(x => x.Id == backup.JobId);
-            CheckRoots(job);
-            if (!Inside(Path.Combine(_directory, "Backups"), backup.StoragePath)) throw new IOException("Ungültiger Sicherungspfad.");
-            var root = backup.Side == SyncSide.A ? job.SourceFolder : job.TargetFolder;
-            if (backup.OriginalRoot is not null && !Path.GetFullPath(root).Equals(Path.GetFullPath(backup.OriginalRoot), StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Der Jobordner wurde seit der Sicherung geändert. Sicherung über den Sicherungsordner am ursprünglichen Ort wiederherstellen.");
-            var destination = SafePath(root, backup.RelativePath);
-            var current = await CurrentAsync(root, backup.RelativePath, job.Options!.Links, ct);
-            if (current is not null) await BackupAsync(job, backup.RelativePath, backup.Side, current, ct);
-            var state = Journal.Jobs.GetValueOrDefault(job.Id) ?? (Journal.Jobs[job.Id] = new());
-            state.RestoreHolds.Add(backup.RelativePath); state.Approvals.Clear(); state.Decisions.Clear(); Save();
-            if (backup.Snapshot.LinkTarget is not null)
+            await RunAsJob(job, async () =>
             {
-                if (DurableJson.Load<FileSnapshot>(backup.StoragePath, () => throw new IOException("Link-Sicherung fehlt.")) != backup.Snapshot)
-                    throw new InvalidDataException("Link-Sicherung ist beschädigt.");
-                if (!Inside(root, Path.GetFullPath(Path.Combine(Path.GetDirectoryName(destination)!, backup.Snapshot.LinkTarget))))
-                    throw new IOException("Gesicherte Verknüpfung würde den Sync-Ordner verlassen.");
-            }
-            else if (await _hash.ComputeSha256Async(backup.StoragePath, ct) != backup.Snapshot.Hash) throw new InvalidDataException("Sicherung ist beschädigt.");
-            // Use a regular staged copy; source is outside the roots and is checked independently.
-            var temp = destination + ".ordnersync-restore-" + Guid.NewGuid().ToString("N") + ".part";
-            Journal.Staging.Add(temp); Save();
-            try
-            {
-                RejectLinkedParents(destination); EnsureSpace(destination, backup.Snapshot.Size); Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                if (backup.Snapshot.LinkTarget is not null) File.CreateSymbolicLink(temp, backup.Snapshot.LinkTarget);
-                else
+                CheckRoots(job);
+                if (!Inside(Path.Combine(_directory, "Backups"), backup.StoragePath)) throw new IOException("Ungültiger Sicherungspfad.");
+                var root = backup.Side == SyncSide.A ? job.SourceFolder : job.TargetFolder;
+                if (backup.OriginalRoot is not null && !Path.GetFullPath(root).Equals(Path.GetFullPath(backup.OriginalRoot), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Der Jobordner wurde seit der Sicherung geändert. Sicherung über den Sicherungsordner am ursprünglichen Ort wiederherstellen.");
+                var destination = SafePath(root, backup.RelativePath);
+                var current = await CurrentAsync(root, backup.RelativePath, job.Options!.Links, ct);
+                if (current is not null) await BackupAsync(job, backup.RelativePath, backup.Side, current, ct);
+                var state = Journal.Jobs.GetValueOrDefault(job.Id) ?? (Journal.Jobs[job.Id] = new());
+                state.RestoreHolds.Add(backup.RelativePath); state.Approvals.Clear(); state.Decisions.Clear(); Save();
+                if (backup.Snapshot.LinkTarget is not null)
                 {
-                    await using (var input = File.OpenRead(backup.StoragePath))
-                    await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    { await input.CopyToAsync(output, ct); output.Flush(true); }
-                    if (await _hash.ComputeSha256Async(temp, ct) != backup.Snapshot.Hash) throw new InvalidDataException("Wiederherstellungsprüfung fehlgeschlagen.");
-                    File.SetLastWriteTimeUtc(temp, new DateTime(backup.Snapshot.ModifiedTicks, DateTimeKind.Utc));
+                    if (DurableJson.Load<FileSnapshot>(backup.StoragePath, () => throw new IOException("Link-Sicherung fehlt.")) != backup.Snapshot)
+                        throw new InvalidDataException("Link-Sicherung ist beschädigt.");
+                    if (!Inside(root, Path.GetFullPath(Path.Combine(Path.GetDirectoryName(destination)!, backup.Snapshot.LinkTarget))))
+                        throw new IOException("Gesicherte Verknüpfung würde den Sync-Ordner verlassen.");
                 }
-                if (await CurrentAsync(root, backup.RelativePath, job.Options.Links, ct) != current) throw new IOException("Datei während der Wiederherstellung verändert.");
-                await CommitAsync(temp, destination, current, job, ct);
-                Log(job, backup.RelativePath, "Backup wiederhergestellt; automatisches Ersetzen bis zur Freigabe gesperrt."); Save();
-            }
-            finally { if (File.Exists(temp) || new FileInfo(temp).LinkTarget is not null) File.Delete(temp); Journal.Staging.Remove(temp); Save(); }
+                else if (await _hash.ComputeSha256Async(backup.StoragePath, ct) != backup.Snapshot.Hash) throw new InvalidDataException("Sicherung ist beschädigt.");
+                // Use a regular staged copy; source is outside the roots and is checked independently.
+                var temp = destination + ".ordnersync-restore-" + Guid.NewGuid().ToString("N") + ".part";
+                Journal.Staging.Add(temp); Save();
+                try
+                {
+                    RejectLinkedParents(destination); EnsureSpace(destination, backup.Snapshot.Size); Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                    if (backup.Snapshot.LinkTarget is not null) File.CreateSymbolicLink(temp, backup.Snapshot.LinkTarget);
+                    else
+                    {
+                        await using (var input = File.OpenRead(backup.StoragePath))
+                        await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        { await input.CopyToAsync(output, ct); output.Flush(true); }
+                        if (await _hash.ComputeSha256Async(temp, ct) != backup.Snapshot.Hash) throw new InvalidDataException("Wiederherstellungsprüfung fehlgeschlagen.");
+                        File.SetLastWriteTimeUtc(temp, new DateTime(backup.Snapshot.ModifiedTicks, DateTimeKind.Utc));
+                    }
+                    if (await CurrentAsync(root, backup.RelativePath, job.Options.Links, ct) != current) throw new IOException("Datei während der Wiederherstellung verändert.");
+                    await CommitAsync(temp, destination, current, job, ct);
+                    Log(job, backup.RelativePath, "Backup wiederhergestellt; automatisches Ersetzen bis zur Freigabe gesperrt."); Save();
+                }
+                finally { if (File.Exists(temp) || new FileInfo(temp).LinkTarget is not null) File.Delete(temp); Journal.Staging.Remove(temp); Save(); }
+            });
         }
         finally { _gate.Release(); }
     }

@@ -20,8 +20,8 @@ public sealed class SyncHostedService(SyncEngine engine, SettingsStore settingsS
                     AppSettingsValidator.Validate(latest);
                     foreach (var job in latest.Jobs)
                     {
-                        bool present = Directory.Exists(job.TargetFolder);
-                        runtime.UpdateTargetPresence(job.Id, present);
+                        if (NetworkAccess.Shares(job).Length == 0)
+                            runtime.UpdateTargetPresence(job.Id, Directory.Exists(job.TargetFolder));
                         if (runtime.IsWaiting(job.Id)) job.Enabled = false;
                     }
                     return latest;

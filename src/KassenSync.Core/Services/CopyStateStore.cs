@@ -92,7 +92,9 @@ public sealed class CopyStateStore
         }
     }
 
-    private void Persist()
+    private void Persist() => ServiceFiles.Write(PersistState);
+
+    private void PersistState()
     {
         AppPaths.EnsureDirectories();
         var temp = StatePath + ".tmp";
